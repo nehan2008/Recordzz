@@ -29,5 +29,18 @@
 .booking-status.cancelled{background:#f4f2f2;color:#827676}
 .publish-badge{display:inline-flex;align-items:center;gap:5px;font-size:8px;padding:3px 8px;border:1px solid #cfe0dd;background:#eef6f5;color:#3b6b66;margin-bottom:8px}
 .publish-badge.draft{background:#f8f3e8;border-color:#e5d6b5;color:#8a6d2f}
-@media(max-width:700px){.scope-checks{grid-template-columns:1fr}}
+button:disabled,.disabled-control{opacity:.58;cursor:not-allowed;pointer-events:none}
+.notif-button{position:relative;border:1px solid var(--line);padding:0;width:33px;height:33px;border-radius:50%;background:#fff;color:#46615c;display:grid;place-items:center}
+.notif-button:hover{background:#eef5f6;color:#21322f}
+.notif-badge{position:absolute;top:-4px;right:-4px;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--blue);color:#fff;font-size:8px;font-weight:700;display:grid;place-items:center}
+.notif-toolbar{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;font-size:9px;color:#687974}
+.notif-list{display:grid;gap:8px;max-height:360px;overflow:auto}
+.notif-item{border:1px solid #d5e0de;background:#f8fbfa;padding:10px 12px;display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.notif-item.unread{background:#eef6f9;border-color:#bdd6df}
+.notif-item b{font:600 11px var(--lora);color:#21322f;display:block}
+.notif-item p{margin:4px 0;font-size:9.5px;line-height:1.5;color:#52635f}
+.notif-item small{font-size:8px;color:#7e8d88}
+.notif-item-actions{display:flex;flex-direction:column;align-items:flex-end;gap:6px;flex-shrink:0}
+.chat-panel>header>div:nth-child(2){min-width:0}
+@media(max-width:700px){.scope-checks{grid-template-columns:1fr}.search-row{grid-template-columns:repeat(2,minmax(0,1fr))}.search-input{grid-column:1/-1}.search-row select,.filter-toggle{min-width:0}.chat-panel>header{flex-wrap:wrap}.price-pair{align-items:flex-start;width:100%;padding-top:4px;border-top:1px solid #eef3f2}.dark-dock{flex-wrap:wrap;padding:6px 8px}}
 

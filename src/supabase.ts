@@ -53,10 +53,15 @@ export async function signInWithGoogle(): Promise<void> {
     );
   }
 
+  const baseUrl = import.meta.env.BASE_URL || '/';
+  const redirectTo = baseUrl.startsWith('/')
+    ? new URL(baseUrl, window.location.origin).toString()
+    : new URL(baseUrl, window.location.href).toString();
+
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: new URL(import.meta.env.BASE_URL, window.location.origin).toString(),
+      redirectTo,
       skipBrowserRedirect: true,
     },
   });

@@ -381,3 +381,32 @@ export function validateBookingAttachmentFile(file: { type: string; size: number
   }
   return null;
 }
+
+/** Returns YYYY-MM-DD in the user's local timezone for HTML `<input type="date">` bounds. */
+export function formatLocalDateInputValue(date: Date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/** Formats Error or Supabase PostgrestError objects into safe, user-friendly messages. */
+export function formatMarketplaceError(err: unknown): string {
+  if (!err) return 'Something went wrong. Please try again.';
+  const record = typeof err === 'object' ? (err as Record<string, unknown>) : null;
+  const code = typeof record?.code === 'string' ? record.code : '';
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : typeof record?.message === 'string'
+        ? record.message
+        : String(err);
+
+  if (code === '23505' && /review/i.test(rawMessage)) {
+    return 'You have already submitted a review for this booking.';
+  }
+  if (/failed to fetch|networkerror|load failed/i.test(rawMessage)) {
+    return 'Network error while contacting the server. Check your connection and try again.';
+  }
+  return rawMessage || 'Something went wrong. Please try again.';
+}

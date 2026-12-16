@@ -9,6 +9,8 @@ import {
   computeListedTotalPaise,
   DEFAULT_SERVICE_CATEGORIES,
   evaluateBookingConfirmation,
+  formatLocalDateInputValue,
+  formatMarketplaceError,
   formatRupeesFromPaise,
   getAllowedStatusTransitions,
   paiseToRupees,
@@ -205,5 +207,22 @@ describe('workflow transitions and storage rules', () => {
     expect(
       validateBookingAttachmentFile({ type: 'application/pdf', size: 20 * 1024 * 1024 }),
     ).not.toBeNull();
+  });
+
+  it('formats local calendar dates without UTC day-shift bugs and normalizes errors', () => {
+    const localMidnight = new Date(2026, 11, 16, 0, 15, 0); // Dec 16, 2026 00:15 local
+    expect(formatLocalDateInputValue(localMidnight)).toBe('2026-12-16');
+
+    expect(
+      formatMarketplaceError({
+        code: '23505',
+        message: 'duplicate key value violates unique constraint "reviews_booking_id_reviewer_id_key"',
+      }),
+    ).toBe('You have already submitted a review for this booking.');
+
+    expect(formatMarketplaceError(new TypeError('Failed to fetch'))).toContain('Network error');
+    expect(formatMarketplaceError({ message: 'Offer is no longer available' })).toBe(
+      'Offer is no longer available',
+    );
   });
 });
