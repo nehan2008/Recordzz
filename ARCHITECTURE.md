@@ -1,34 +1,42 @@
-# Wordkind architecture and implementation notes
-
-## Repository inspection (2026-12-16)
-Existing app was a Vite + React + TypeScript client-only CampusTask tutoring marketplace. Its request/bid workflow, academic-assistance landing page, and seeded example requests did not fit the handwriting-services brief. Existing Firebase rules/functions/payment scaffolding were for the previous schema and could not be reused unchanged. Reworked the product into writer-first discovery and renamed the experience Wordkind. No uploaded Wordkind reference image was present in the workspace, so the supplied written design specification is implemented as source.
+# Wordkind (Recordzz) Architecture & Implementation Notes
 
 ## Stack
-React 18, TypeScript, Vite, lucide-react; Firebase JS SDK v11 (Google Authentication, Firestore, Storage, Cloud Functions). Local demo fallback persists in browser `localStorage`. Firebase configuration is optional at build/runtime via public `VITE_FIREBASE_*` variables in `.env.local`.
 
-## Data model
-- `writers/{uid}`: public portfolio/profile only: display name, college/department, bio, service categories, subjects, actual portfolio image URLs/paths, price model, turnaround, availability, optional location. Never put private auth data here.
-- `bookings/{id}`: customerUid, writerUid, participants, service, requirements, deadline, status, listing/negotiated/agreed price, active proposal. Reads by participants; create by the customer; state/price mutations only callable functions.
-- `bookings/{id}/messages/{id}`: participant-readable text; price proposal/system messages created by trusted functions. Chat attachment transfer is not implemented yet.
-- `writers/{uid}/samples/{file}`: portfolio images, public by deliberate product design; writer-owned write/delete and size/type limited.
-- `bookings/{id}/{file}`: private storage path scoped to booking participants; booking chat has attachment upload and download handling.
-- `reviews`: rule scaffolding; callable validates completed booking, enforces uniqueness and updates writer rating aggregates; review form and profile review list are wired.
-- `reports`, `transactions`: rule scaffolding only; no moderation dashboard or live payment ledger is wired.
+- **Frontend:** React 18, TypeScript, Vite 6, `lucide-react`
+- **Backend:** Supabase (`@supabase/supabase-js` v2 — Auth, PostgreSQL with Row-Level Security & least-privilege column grants, SECURITY DEFINER RPC workflow functions, Realtime `postgres_changes`, and Supabase Storage)
+- **Testing:** Vitest (`src/domain.test.ts`)
 
-## Trust boundaries
-Firestore/Storage default-deny. Writer profile edit whitelist excludes rating/review counters. Booking client updates denied; `bookingAction` callable validates membership and active offer ownership, accepts only counterparty's current proposal and records price/status server-side. `createReview` enforces completed orders and one-review-per-order. Payment secrets must only be Firebase Functions secrets; no client-side final payment/commission. Public portfolios contain public images by intent, not private files.
+Firebase SDKs, Firestore/Storage rules, and Cloud Functions have been completely removed. `localStorage` is never used as a persistence layer for marketplace profiles, listings, favorites, bookings, offers, messages, or reviews.
 
-## Development status / rollout
-1. Product flow redesign and editorial paper palette complete.
-2. Google popup authentication + profile doc listener wired; needs a configured Firebase project.
-3. Writer profile, local demo profile, category/pricing editor and genuine photo upload wired. Local demo photos are Data URLs in that browser; Firebase images use Storage.
-4. Discovery/filter/sort/profile gallery wired to writer documents.
-5. Booking, private participant message persistence, callable negotiation/state scaffolding added.
-6. Basic dashboards, booking attachments and review form/aggregation are wired. Protected admin moderation/report UI and live payments remain launch gaps.
-7. Frontend and Functions compile; listing-price calculation has unit tests. No full workflow/browser/Firebase Emulator/security-rules tests exist yet.
+## Frontend Modules
 
-## Required launch setup
-Copy `.env.example` to `.env.local` and fill Firebase web-app config. In Firebase Console enable Google provider; create Firestore and Storage; add authorized deployment domains and App Check. `npm install` then `npm run dev`. In `functions/`, install dependencies, compile and deploy Functions. Deploy `firestore.rules`, `storage.rules`, and Functions via Firebase CLI. Test Rules and callables using Emulator Suite and two real test accounts. Create a custom-claim admin through a trusted Admin SDK script only (never a client profile flag). Enable provider payments only after Razorpay/marketplace approvals and implementing payment capture, refunds, payout reconciliation, idempotency and dispute paths.
+- `src/supabase.ts` — Typed Supabase client (`createClient<Database>`), PKCE session persistence, Google OAuth sign-in (`signInWithOAuth({ provider: 'google' })`), OAuth provider readiness check (`/auth/v1/settings`), redirect error handling, and sign-out.
+- `src/database.types.ts` — TypeScript definitions for all 15 `public` tables (`profiles`, `writer_profiles`, `service_categories`, `writer_services`, `portfolio_samples`, `favorites`, `bookings`, `booking_offers`, `booking_messages`, `booking_attachments`, `booking_events`, `reviews`, `notifications`, `reports`, `admin_audit_log`) and all 7 booking/review RPC functions.
+- `src/domain.ts` — Pure business rules: rupee↔paise conversions, listed total calculation, DB↔UI status and pricing-model mappers, two-condition booking confirmation evaluator, requirements-version reset semantics, participant transition guards, and storage path/file validators.
+- `src/marketplaceApi.ts` — Normalized Supabase data access, RPC wrappers, portfolio image upload/removal, private booking file upload, and short-lived signed URL generation.
+- `src/App.tsx` & `src/styles.css` — Wordkind editorial discovery experience, filters/sorts, writer studio, portfolio lightbox, private booking chat, scope/offer confirmation checklist, status transitions, and customer reviews.
 
-## Security/privacy considerations before launch
-Audit public writer profile content and image consent; implement image moderation/report workflows; remove local demo mode from production builds or prominently gate it. Add rate limits/App Check, message retention, account deletion, reporting/disputes, review aggregate jobs, private attachments, cancellation/refunds, payout/KYC and legal/privacy policies. Have qualified India counsel/accounting/payment provider review the marketplace and academic integrity restrictions.
+## Normalized Database Mapping
+
+- **`profiles`:** Bootstrapped automatically via trigger `on_auth_user_created_create_profile` on `auth.users`. Authenticated users have least-privilege `SELECT (id, full_name, avatar_url)` and `UPDATE (full_name, avatar_url)`. One account acts seamlessly as both customer and writer.
+- **`service_categories`:** Publicly readable physical-transcription categories (`Assignments` is excluded).
+- **`writer_profiles`:** Publicly readable when `is_published = true` (including to logged-out visitors); editable only by `user_id = auth.uid()` across whitelisted profile columns (`rating_average`, `review_count`, and `completed_count` are server-managed).
+- **`writer_services`:** Each selected category in the writer studio is persisted as an individual normalized `writer_services` row with `listed_price_paise` and `pricing_model` (`per_page`, `per_experiment`, `per_record`, `custom_quote`).
+- **`portfolio_samples` + `portfolio-samples` bucket:** Publicly readable photographs of genuine handwriting stored under `{userId}/{filename}` (JPEG/PNG/WebP, max 10 MB), writable/deletable only by the owning writer.
+- **`favorites`:** Authenticated user shortlist (`customer_id`, `writer_id`, with `customer_id <> writer_id`).
+- **`bookings`, `booking_offers`, `booking_events`:** Client `INSERT`/`UPDATE` are revoked. All mutations flow through `private.*` `SECURITY DEFINER` functions exposed via `public.*` RPC wrappers:
+  - `create_booking_inquiry` computes `listed_price_snapshot_paise` server-side from the chosen `writer_services` row and keeps it separate from `agreed_price_paise`.
+  - `create_booking_offer` and `accept_booking_offer` manage paise offers scoped to `requirements_version`. Accepting an offer sets `agreed_price_paise` and **never** confirms a booking unless both participants have also accepted the current `requirements_version`.
+  - `accept_booking_scope` records only the caller's acceptance (`customer_accepted_scope_version` or `writer_accepted_scope_version`) for `requirements_version`, transitioning to `confirmed` only when `agreed_price_paise IS NOT NULL` and both scope versions equal `requirements_version`.
+  - `update_booking_requirements` increments `requirements_version`, clears both scope approvals, resets `agreed_price_paise` to `NULL`, and marks pending offers `superseded`.
+  - `transition_booking_status` enforces valid participant-specific transitions (`confirmed` → `in_progress` → `submitted` → `revision_requested` / `completed`, and `cancelled` while `negotiating` or `confirmed`) and increments `writer_profiles.completed_count` on completion.
+- **`booking_messages` & `booking_attachments` + `booking-files` bucket:** Participant-only text messages (`message_type = 'text'`) and private attachments stored at `{bookingId}/{userId}/{filename}` (max 15 MB). Private attachments are never exposed via public URLs; downloads generate short-lived (60-second) signed URLs on demand.
+- **`reviews`:** Publicly readable; created exclusively via `create_booking_review`, which verifies `status = 'completed'`, enforces one review per booking, and recalculates `writer_profiles.rating_average` and `review_count`.
+- **Realtime:** `supabase_realtime` publishes `bookings`, `booking_offers`, and `booking_messages` so open conversations update live for both participants.
+
+## Pre-Launch Operational Checklist
+
+1. Enable **Google OAuth** in Supabase Dashboard (**Authentication → Providers → Google**) and configure **Site URL** + **Redirect URLs** under **Authentication → URL Configuration**.
+2. Align production migration history on `fjgxbmdldrhiktqrmsuh` with the checked-in `20261216134910_consolidated_baseline.sql` using the metadata-only `supabase migration repair` steps documented in `supabase/README.md`.
+3. Implement staffed moderation UI for `reports` / `admin_audit_log` before public launch.
+4. Keep payments disabled until marketplace payment provider approval, escrow/refund handling, and payout reconciliation are implemented (platform commission is 10%, not GST).
