@@ -13,7 +13,7 @@ The remote project already contains:
 - Phase 2: marketplace tables, RLS policies, service categories, public `portfolio-samples` bucket and private `booking-files` bucket.
 - Phase 3: least-privilege table grants, private SECURITY DEFINER workflow functions with public SECURITY INVOKER RPC wrappers, and Realtime publication for bookings/messages/offers.
 
-The project was connected after Phase 1/2 were applied. The first two remote migrations are not yet checked in as SQL files. Before using `supabase db push` on a fresh project, reconstruct and baseline those migrations from the live schema; do not replay unknown migrations against this project.
+The project was connected after Phase 1/2 were applied. The first five remote migrations (Phase 1, Phase 2, Phase 3, Phase 3.1 and Phase 3.2) are not yet checked in as SQL files. The later `20261216151233_fix_booking_counterpart_profile_read_policy.sql` migration is checked in. Before using `supabase db push` on a fresh project, reconstruct and baseline the missing migrations from the live schema; do not replay unknown migrations against this project.
 
 ## Tables
 `profiles`, `writer_profiles`, `service_categories`, `writer_services`, `portfolio_samples`, `favorites`, `bookings`, `booking_offers`, `booking_messages`, `booking_attachments`, `booking_events`, `reviews`, `notifications`, `reports`, `admin_audit_log`.
