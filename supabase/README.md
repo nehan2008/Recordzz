@@ -19,6 +19,7 @@ The project was connected after Phase 1/2 were applied. The first two remote mig
 `profiles`, `writer_profiles`, `service_categories`, `writer_services`, `portfolio_samples`, `favorites`, `bookings`, `booking_offers`, `booking_messages`, `booking_attachments`, `booking_events`, `reviews`, `notifications`, `reports`, `admin_audit_log`.
 
 ## Required booking RPCs
+- `create_booking_inquiry(p_writer_id, p_service_id, p_subject, p_quantity, p_deadline, p_instructions, p_requirements_text)`
 - `create_booking_offer(p_booking_id, p_amount_paise)`
 - `accept_booking_offer(p_offer_id)`
 - `accept_booking_scope(p_booking_id)`
