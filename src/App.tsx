@@ -1341,7 +1341,7 @@ function App() {
             <PenLine size={18} />
           </span>
           <span>
-            wordkind<span className="brand-dot">.</span>
+            Recordzz<span className="brand-dot">.</span>
             <small>THE HANDWRITING MARKETPLACE</small>
           </span>
         </button>
@@ -2120,7 +2120,7 @@ function App() {
 
       {modal === 'auth' && (
         <Modal close={() => setModal('')}>
-          <div className="eyebrow">WELCOME TO WORDKIND</div>
+          <div className="eyebrow">WELCOME TO RECORDZZ</div>
           <h2>Find the hand that feels right.</h2>
           <p>
             Sign in with your Google account. One account works seamlessly as both customer and
@@ -3507,7 +3507,7 @@ function Footer({
               <PenLine size={17} />
             </span>
             <span>
-              wordkind<span className="brand-dot">.</span>
+              Recordzz<span className="brand-dot">.</span>
               <small>THE HANDWRITING MARKETPLACE</small>
             </span>
           </button>
@@ -3534,7 +3534,7 @@ function Footer({
         </div>
       </div>
       <div className="footer-end">
-        <span>© 2026 Wordkind · Physical handwriting transcription marketplace.</span>
+        <span>© 2026 Recordzz · Physical handwriting transcription marketplace.</span>
         <span>10% platform commission on completed bookings · Not GST · Payments disabled</span>
       </div>
     </footer>

@@ -970,7 +970,7 @@ function seedPublishedWriter(opts?: {
   });
 }
 
-describe('Wordkind (<App />) end-to-end user journeys & security invariants', () => {
+describe('Recordzz (<App />) end-to-end user journeys & security invariants', () => {
   beforeEach(() => {
     mockBackend.reset();
     window.scrollTo = vi.fn();
@@ -1018,7 +1018,7 @@ describe('Wordkind (<App />) end-to-end user journeys & security invariants', ()
 
     // Clicking Book as a logged-out visitor opens Sign-in modal
     await user.click(within(dialog).getByRole('button', { name: /Book \/ start a conversation/i }));
-    expect(await screen.findByText(/WELCOME TO WORDKIND/i)).toBeInTheDocument();
+    expect(await screen.findByText(/WELCOME TO RECORDZZ/i)).toBeInTheDocument();
   });
 
   it('surfaces a retryable error panel instead of a false empty state when directory fetch fails', async () => {
@@ -1449,7 +1449,7 @@ describe('Wordkind (<App />) end-to-end user journeys & security invariants', ()
     expect(mobileToggle).toHaveAttribute('aria-expanded', 'false');
     await user.click(mobileToggle);
     expect(mobileToggle).toHaveAttribute('aria-expanded', 'true');
-    await user.click(screen.getAllByRole('button', { name: /wordkind/i })[0]);
+    await user.click(screen.getAllByRole('button', { name: /Recordzz/i })[0]);
     expect(mobileToggle).toHaveAttribute('aria-expanded', 'false');
 
     // Opening booking inquiry against writer with an active open booking shows banner & "Open existing conversation" shortcut
