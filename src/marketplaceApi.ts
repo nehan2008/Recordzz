@@ -476,7 +476,6 @@ export async function saveWriterStudio(
   const dbPricingModel = pricingModelToDb(draft.pricing);
 
   const writerPayload = {
-    user_id: userId,
     display_name: displayName,
     headline: draft.headline.trim().slice(0, 120) || null,
     bio: draft.bio.trim().slice(0, 2000) || null,
@@ -490,10 +489,14 @@ export async function saveWriterStudio(
     available: draft.available,
   };
 
-  const { error: upsertErr } = await client
+  // Keep the immutable ownership key out of UPDATE: the live database
+  // intentionally grants writers no UPDATE privilege on writer_profiles.user_id.
+  await ensureWriterProfileRow(userId, displayName, draft.photo);
+  const { error: profileUpdateErr } = await client
     .from('writer_profiles')
-    .upsert(writerPayload, { onConflict: 'user_id' });
-  if (upsertErr) throw upsertErr;
+    .update(writerPayload)
+    .eq('user_id', userId);
+  if (profileUpdateErr) throw profileUpdateErr;
 
   await updateBasicUserProfile(userId, { fullName: displayName });
 
