@@ -56,7 +56,7 @@ export async function signInWithGoogle(): Promise<void> {
   const { data, error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: window.location.origin,
+      redirectTo: new URL(import.meta.env.BASE_URL, window.location.origin).toString(),
       skipBrowserRedirect: true,
     },
   });
