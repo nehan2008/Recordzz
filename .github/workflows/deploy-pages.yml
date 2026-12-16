@@ -3,7 +3,8 @@ name: Deploy Recordzz to GitHub Pages
 on:
   push:
     branches:
-      - arena/bfd2edbc-recordzz
+      - feature/supabase-backend-foundation
+      - main
   workflow_dispatch:
 
 permissions:
