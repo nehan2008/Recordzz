@@ -1,4 +1,4 @@
-# Wordkind
+# Recordzz
 
 Writer-first marketplace: browse student writers, inspect real handwriting portfolios, discuss a booking privately, and agree on price and scope before confirmation. No generated handwriting or seeded fake writer portfolios are used.
 
