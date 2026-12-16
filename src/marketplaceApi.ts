@@ -154,6 +154,18 @@ export type PublicReviewItem = {
   createdAt: string;
 };
 
+export type NotificationItem = {
+  id: string;
+  recipientId: string;
+  type: string;
+  title: string;
+  body: string;
+  bookingId?: string;
+  readAt: string | null;
+  createdAt: string;
+  timeLabel: string;
+};
+
 export function blankWriter(uid: string, name: string, photo = ''): Writer {
   return {
     uid,
@@ -172,7 +184,7 @@ export function blankWriter(uid: string, name: string, photo = ''): Writer {
     pricing: 'Per page',
     turnaround: '3–5 days',
     available: true,
-    isPublished: true,
+    isPublished: false,
     location: '',
     rating: 0,
     reviews: 0,
@@ -472,7 +484,7 @@ export async function saveWriterStudio(
   }
 
   const hasServices = validCategories.length > 0;
-  const listedPricePaise = hasServices ? rupeesToPaise(Math.round(Number(draft.price))) : 0;
+  const listedPricePaise = hasServices ? rupeesToPaise(Number(draft.price)) : 0;
   const dbPricingModel = pricingModelToDb(draft.pricing);
 
   const writerPayload = {
@@ -731,8 +743,7 @@ export async function fetchUserBookingsBundle(userId: string): Promise<Booking[]
       client
         .from('reviews')
         .select('booking_id, rating, body')
-        .in('booking_id', bookingIds)
-        .eq('reviewer_id', userId),
+        .in('booking_id', bookingIds),
       client
         .from('writer_profiles')
         .select('user_id, display_name, photo_url')
@@ -905,7 +916,7 @@ export async function createBookingOfferRpc(
   amountRupees: number,
 ): Promise<string> {
   const client = requireSupabase();
-  const amountPaise = rupeesToPaise(Math.round(amountRupees));
+  const amountPaise = rupeesToPaise(Number(amountRupees));
   const { data, error } = await client.rpc('create_booking_offer', {
     p_booking_id: bookingId,
     p_amount_paise: amountPaise,
@@ -1078,4 +1089,57 @@ export async function fetchPublicWriterReviews(writerId: string): Promise<Public
     reviewerUid: r.reviewer_id,
     createdAt: r.created_at,
   }));
+}
+
+export async function fetchUserNotifications(userId: string): Promise<NotificationItem[]> {
+  const client = requireSupabase();
+  const { data, error } = await client
+    .from('notifications')
+    .select('*')
+    .eq('recipient_id', userId)
+    .order('created_at', { ascending: false })
+    .limit(30);
+  if (error) throw error;
+
+  return (data ?? []).map((n) => {
+    const meta = parseMetadataObject(n.data);
+    return {
+      id: n.id,
+      recipientId: n.recipient_id,
+      type: n.notification_type,
+      title: n.title,
+      body: n.body || '',
+      bookingId: typeof meta.booking_id === 'string' ? meta.booking_id : undefined,
+      readAt: n.read_at,
+      createdAt: n.created_at,
+      timeLabel: formatMessageTime(n.created_at),
+    };
+  });
+}
+
+export async function markNotificationRead(
+  userId: string,
+  notificationId: string,
+): Promise<string> {
+  const client = requireSupabase();
+  const readAt = new Date().toISOString();
+  const { error } = await client
+    .from('notifications')
+    .update({ read_at: readAt })
+    .eq('id', notificationId)
+    .eq('recipient_id', userId);
+  if (error) throw error;
+  return readAt;
+}
+
+export async function markAllNotificationsRead(userId: string): Promise<string> {
+  const client = requireSupabase();
+  const readAt = new Date().toISOString();
+  const { error } = await client
+    .from('notifications')
+    .update({ read_at: readAt })
+    .eq('recipient_id', userId)
+    .is('read_at', null);
+  if (error) throw error;
+  return readAt;
 }

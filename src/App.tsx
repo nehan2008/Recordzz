@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { User } from '@supabase/supabase-js';
 import {
   AlertCircle,
   ArrowRight,
   ArrowUpRight,
+  Bell,
   Bookmark,
   BookOpen,
   CalendarDays,
@@ -51,6 +52,8 @@ import {
   computeListedTotal,
   DEFAULT_SERVICE_CATEGORIES,
   evaluateBookingConfirmation,
+  formatLocalDateInputValue,
+  formatMarketplaceError,
   getAllowedStatusTransitions,
   paiseToRupees,
   rupeesToPaise,
@@ -78,6 +81,9 @@ import {
   fetchServiceCategories,
   fetchUserBookingsBundle,
   fetchUserFavorites,
+  fetchUserNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
   removeWriterPortfolioSample,
   saveWriterStudio,
   sendBookingTextMessage,
@@ -89,6 +95,7 @@ import {
   uploadWriterPortfolioSamples,
   type Booking,
   type BookingOfferItem,
+  type NotificationItem,
   type PublicReviewItem,
   type Sample,
   type ServiceCategory,
@@ -134,17 +141,20 @@ function App() {
   const [serviceCategories, setServiceCategories] = useState<ServiceCategory[]>(() =>
     fallbackServiceCategories(),
   );
+  const [hasWriterProfile, setHasWriterProfile] = useState(false);
   const [profile, setProfile] = useState<Writer>(() => blankWriter('', 'Your name'));
   const [profileDraft, setProfileDraft] = useState<Writer>(() => blankWriter('', 'Your name'));
   const [writers, setWriters] = useState<Writer[]>([]);
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [favs, setFavs] = useState<string[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
   const [tab, setTab] = useState('Discover');
   const [writerDetail, setWriterDetail] = useState<Writer | null>(null);
   const [writerReviews, setWriterReviews] = useState<PublicReviewItem[]>([]);
   const [activeBookingId, setActiveBookingId] = useState<string | null>(null);
   const [modal, setModal] = useState('');
+  const [galleryOrigin, setGalleryOrigin] = useState<'writer' | 'studio'>('writer');
   const [toast, setToast] = useState('');
   const [authError, setAuthError] = useState('');
   const [googleConfigured, setGoogleConfigured] = useState<boolean | null>(null);
@@ -158,10 +168,18 @@ function App() {
   const [gallery, setGallery] = useState(0);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [directoryLoading, setDirectoryLoading] = useState(supabaseEnabled);
+  const [directoryError, setDirectoryError] = useState('');
+  const [workspaceLoading, setWorkspaceLoading] = useState(false);
+  const [chatBusy, setChatBusy] = useState(false);
   const [showFaq, setShowFaq] = useState(-1);
 
   const [selectedServiceId, setSelectedServiceId] = useState('');
-  const [inquiryQuantity, setInquiryQuantity] = useState(1);
+  const [inquiryQuantity, setInquiryQuantity] = useState('1');
+
+  const submitLockRef = useRef(false);
+  const chatBusyRef = useRef(false);
+  const bootstrappedUserIdRef = useRef<string | null>(null);
 
   const uid =
     user?.id ||
@@ -198,6 +216,10 @@ function App() {
   );
 
   const loadPublicData = useCallback(async () => {
+    if (supabaseEnabled) {
+      setDirectoryLoading(true);
+    }
+    setDirectoryError('');
     try {
       const cats = await fetchServiceCategories();
       setServiceCategories(cats);
@@ -207,8 +229,12 @@ function App() {
       }
       return cats;
     } catch (err) {
-      setToast(`Could not load writer directory: ${(err as Error).message}`);
+      const msg = formatMarketplaceError(err);
+      setDirectoryError(msg);
+      setToast(`Could not load writer directory: ${msg}`);
       return fallbackServiceCategories();
+    } finally {
+      setDirectoryLoading(false);
     }
   }, []);
 
@@ -223,8 +249,20 @@ function App() {
     }
   }, [user?.id]);
 
+  const reloadNotifications = useCallback(async (targetUserId?: string) => {
+    const effectiveUid = targetUserId ?? user?.id;
+    if (!supabaseEnabled || !effectiveUid) return;
+    try {
+      const list = await fetchUserNotifications(effectiveUid);
+      setNotifications(list);
+    } catch (err) {
+      console.error('Could not load notifications:', err);
+    }
+  }, [user?.id]);
+
   const bootstrapUserWorkspace = useCallback(
     async (authUser: User, cats: ServiceCategory[]) => {
+      setWorkspaceLoading(true);
       try {
         const metaName =
           (authUser.user_metadata?.full_name as string | undefined) ||
@@ -236,11 +274,12 @@ function App() {
           (authUser.user_metadata?.picture as string | undefined) ||
           '';
 
-        const [basic, ownStudio, userFavs, userBookings] = await Promise.all([
+        const [basic, ownStudio, userFavs, userBookings, userNotifs] = await Promise.all([
           fetchBasicUserProfile(authUser.id),
           fetchOwnWriterStudio(authUser.id, metaName, metaPhoto, cats),
           fetchUserFavorites(authUser.id),
           fetchUserBookingsBundle(authUser.id),
+          fetchUserNotifications(authUser.id).catch(() => [] as NotificationItem[]),
         ]);
 
         const resolvedName = basic?.fullName || metaName;
@@ -254,16 +293,50 @@ function App() {
           ? ownStudio.writer
           : blankWriter(authUser.id, resolvedName, resolvedAvatar);
 
+        setHasWriterProfile(ownStudio.exists);
         setProfile(studioWriter);
         setProfileDraft(studioWriter);
         setFavs(userFavs);
         setBookings(userBookings);
+        setNotifications(userNotifs);
+        setActiveBookingId((prev) =>
+          prev && userBookings.some((b) => b.id === prev) ? prev : null,
+        );
+        bootstrappedUserIdRef.current = authUser.id;
       } catch (err) {
-        setToast(`Could not load your account workspace: ${(err as Error).message}`);
+        setToast(`Could not load your account workspace: ${formatMarketplaceError(err)}`);
+      } finally {
+        setWorkspaceLoading(false);
       }
     },
     [],
   );
+
+  const clearSignedOutState = useCallback(() => {
+    bootstrappedUserIdRef.current = null;
+    setHasWriterProfile(false);
+    setBasicProfile({ fullName: '', avatarUrl: '' });
+    setAccountNameDraft('');
+    setAccountAvatarDraft('');
+    setProfile(blankWriter('', 'Your name'));
+    setProfileDraft(blankWriter('', 'Your name'));
+    setFavs([]);
+    setBookings([]);
+    setNotifications([]);
+    setActiveBookingId(null);
+    setModal((prev) =>
+      prev === 'studio' || prev === 'book' || prev === 'account' || prev === 'notifications'
+        ? ''
+        : prev,
+    );
+    setWriterDetail((prev) => {
+      if (prev && !prev.isPublished) {
+        setModal((m) => (m === 'writer' || m === 'gallery' ? '' : m));
+        return null;
+      }
+      return prev;
+    });
+  }, []);
 
   useEffect(() => {
     const redirectErr = consumeAuthRedirectError();
@@ -290,7 +363,7 @@ function App() {
 
       const sessionUser = session?.user ?? null;
       setUser(sessionUser);
-      if (sessionUser) {
+      if (sessionUser && bootstrappedUserIdRef.current !== sessionUser.id) {
         await bootstrapUserWorkspace(sessionUser, cats);
       }
     })();
@@ -301,20 +374,18 @@ function App() {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, session) => {
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'INITIAL_SESSION') return;
       const nextUser = session?.user ?? null;
       setUser(nextUser);
       if (nextUser) {
         setDevRole(null);
         setAuthError('');
-        void fetchServiceCategories().then((cats) => bootstrapUserWorkspace(nextUser, cats));
+        if (bootstrappedUserIdRef.current !== nextUser.id) {
+          void fetchServiceCategories().then((cats) => bootstrapUserWorkspace(nextUser, cats));
+        }
       } else {
-        setBasicProfile({ fullName: '', avatarUrl: '' });
-        setProfile(blankWriter('', 'Your name'));
-        setProfileDraft(blankWriter('', 'Your name'));
-        setFavs([]);
-        setBookings([]);
-        setActiveBookingId(null);
+        clearSignedOutState();
       }
     });
 
@@ -322,7 +393,7 @@ function App() {
       active = false;
       subscription.unsubscribe();
     };
-  }, [bootstrapUserWorkspace, loadPublicData]);
+  }, [bootstrapUserWorkspace, clearSignedOutState, loadPublicData]);
 
   useEffect(() => {
     if (!supabase || !user) return;
@@ -337,12 +408,24 @@ function App() {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'booking_messages' }, () => {
         void reloadBookings(user.id);
       })
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'notifications',
+          filter: `recipient_id=eq.${user.id}`,
+        },
+        () => {
+          void reloadNotifications(user.id);
+        },
+      )
       .subscribe();
 
     return () => {
       void supabase!.removeChannel(channel);
     };
-  }, [reloadBookings, user]);
+  }, [reloadBookings, reloadNotifications, user]);
 
   useEffect(() => {
     if (!toast) return;
@@ -350,18 +433,29 @@ function App() {
     return () => clearTimeout(timer);
   }, [toast]);
 
+  useEffect(() => {
+    if (modal !== 'gallery') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setModal(galleryOrigin === 'studio' ? '' : 'writer');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [galleryOrigin, modal]);
+
   const allWriters = useMemo(() => {
     const filtered = writers.filter(
       (x) =>
         x.isPublished &&
         (!search ||
-          `${x.name} ${x.college} ${x.department} ${x.subjects.join(' ')} ${x.categories.join(' ')}`
+          `${x.name} ${x.headline} ${x.college} ${x.department} ${x.location} ${x.subjects.join(' ')} ${x.categories.join(' ')}`
             .toLowerCase()
             .includes(search.toLowerCase())) &&
         (filterCat === 'All services' || x.categories.includes(filterCat)) &&
         (filterCollege === 'All colleges' || x.college === filterCollege) &&
-        (!minPrice || x.price >= Number(minPrice)) &&
-        (!maxPrice || x.price <= Number(maxPrice)),
+        (!minPrice || (x.services.length > 0 && x.price >= Number(minPrice))) &&
+        (!maxPrice || (x.services.length > 0 && x.price <= Number(maxPrice))),
     );
     return [...filtered].sort((a, b) =>
       sort === 'Price: low to high'
@@ -397,22 +491,26 @@ function App() {
   }
 
   async function handleGoogleSignIn() {
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setAuthError('');
     setLoading(true);
     try {
       await signInWithGoogle();
     } catch (err) {
-      const msg = (err as Error).message;
+      const msg = formatMarketplaceError(err);
       setAuthError(msg);
       setToast(msg);
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   }
 
   async function handleSaveAccountProfile(e: React.FormEvent) {
     e.preventDefault();
-    if (!user) return;
+    if (!user || submitLockRef.current) return;
+    submitLockRef.current = true;
     setLoading(true);
     try {
       await updateBasicUserProfile(user.id, {
@@ -426,8 +524,9 @@ function App() {
       setModal('');
       setToast('Account profile updated.');
     } catch (err) {
-      setToast((err as Error).message);
+      setToast(formatMarketplaceError(err));
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   }
@@ -438,11 +537,44 @@ function App() {
         await signOut();
       }
       setDevRole(null);
+      clearSignedOutState();
       setModal('');
       setTab('Discover');
       setToast('Signed out.');
     } catch (err) {
-      setToast((err as Error).message);
+      setToast(formatMarketplaceError(err));
+    }
+  }
+
+  async function handleMarkNotificationRead(notif: NotificationItem) {
+    if (!user || notif.readAt) return;
+    const optimisticReadAt = new Date().toISOString();
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === notif.id ? { ...n, readAt: optimisticReadAt } : n)),
+    );
+    try {
+      const readAt = await markNotificationRead(user.id, notif.id);
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notif.id ? { ...n, readAt } : n)),
+      );
+    } catch (err) {
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notif.id ? { ...n, readAt: null } : n)),
+      );
+      setToast(formatMarketplaceError(err));
+    }
+  }
+
+  async function handleMarkAllNotificationsRead() {
+    if (!user) return;
+    const previous = notifications;
+    const optimisticReadAt = new Date().toISOString();
+    setNotifications((prev) => prev.map((n) => ({ ...n, readAt: n.readAt || optimisticReadAt })));
+    try {
+      await markAllNotificationsRead(user.id);
+    } catch (err) {
+      setNotifications(previous);
+      setToast(formatMarketplaceError(err));
     }
   }
 
@@ -466,7 +598,7 @@ function App() {
         await setWriterFavorite(user.id, writerUid, !currentlySaved);
       } catch (err) {
         setFavs(favs);
-        setToast((err as Error).message);
+        setToast(formatMarketplaceError(err));
       }
     }
   }
@@ -477,6 +609,8 @@ function App() {
       setModal('auth');
       return;
     }
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setLoading(true);
     try {
       if (supabaseEnabled && user) {
@@ -485,13 +619,15 @@ function App() {
           { ...profileDraft, uid: user.id, photo: profileDraft.photo || userAvatarUrl },
           serviceCategories,
         );
+        setHasWriterProfile(true);
         setProfile(saved);
         setProfileDraft(saved);
         const refreshedPublic = await fetchPublicWriters(serviceCategories);
         setWriters(refreshedPublic);
+        setWriterDetail((prev) => (prev && prev.uid === user.id ? saved : prev));
       } else if (devSandboxAllowed) {
         const cleanCats = profileDraft.categories.filter((c) => c.toLowerCase() !== 'assignments');
-        const paise = cleanCats.length ? rupeesToPaise(Math.round(profileDraft.price)) : 0;
+        const paise = cleanCats.length ? rupeesToPaise(Number(profileDraft.price)) : 0;
         const devServices = cleanCats.map((cat, idx) => ({
           id: `dev-svc-${idx + 1}`,
           categoryId: null,
@@ -510,6 +646,7 @@ function App() {
           categories: cleanCats,
           services: devServices,
         };
+        setHasWriterProfile(true);
         setProfile(updated);
         setProfileDraft(updated);
         setWriters((prev) => [
@@ -524,8 +661,9 @@ function App() {
           : 'Your writer draft is saved privately.',
       );
     } catch (err) {
-      setToast((err as Error).message);
+      setToast(formatMarketplaceError(err));
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   }
@@ -536,6 +674,8 @@ function App() {
       setModal('auth');
       return;
     }
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setLoading(true);
     try {
       const fileList = Array.from(files);
@@ -548,14 +688,16 @@ function App() {
           profile.samples.length,
           fileList,
         );
-        const { writer: refreshed } = await fetchOwnWriterStudio(
+        const { writer: refreshed, exists } = await fetchOwnWriterStudio(
           user.id,
           profile.name || userDisplayName,
           profile.photo || userAvatarUrl,
           serviceCategories,
         );
+        setHasWriterProfile(exists);
         setProfile(refreshed);
         setProfileDraft(refreshed);
+        setWriterDetail((prev) => (prev && prev.uid === user.id ? refreshed : prev));
         if (refreshed.isPublished) {
           setWriters(await fetchPublicWriters(serviceCategories));
         }
@@ -576,40 +718,48 @@ function App() {
       }
       setToast(`${added.length} handwriting sample${added.length === 1 ? '' : 's'} uploaded.`);
     } catch (err) {
-      setToast((err as Error).message);
+      setToast(formatMarketplaceError(err));
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   }
 
   async function removeSample(index: number) {
     const sample = profile.samples[index];
-    if (!sample) return;
+    if (!sample || submitLockRef.current) return;
+    submitLockRef.current = true;
     setLoading(true);
     try {
       if (supabaseEnabled && user) {
         await removeWriterPortfolioSample(user.id, sample);
-        const { writer: refreshed } = await fetchOwnWriterStudio(
+        const { writer: refreshed, exists } = await fetchOwnWriterStudio(
           user.id,
           profile.name || userDisplayName,
           profile.photo || userAvatarUrl,
           serviceCategories,
         );
+        setHasWriterProfile(exists);
         setProfile(refreshed);
         setProfileDraft(refreshed);
+        setGallery((prev) => Math.min(prev, Math.max(0, refreshed.samples.length - 1)));
+        setWriterDetail((prev) => (prev && prev.uid === user.id ? refreshed : prev));
         if (refreshed.isPublished) {
           setWriters(await fetchPublicWriters(serviceCategories));
         }
       } else if (devSandboxAllowed) {
-        const next = { ...profile, samples: profile.samples.filter((_, j) => j !== index) };
+        const nextSamples = profile.samples.filter((_, j) => j !== index);
+        const next = { ...profile, samples: nextSamples };
         setProfile(next);
         setProfileDraft(next);
+        setGallery((prev) => Math.min(prev, Math.max(0, nextSamples.length - 1)));
         setWriters((prev) => prev.map((w) => (w.uid === uid ? next : w)));
       }
       setToast('Handwriting sample removed.');
     } catch (err) {
-      setToast((err as Error).message);
+      setToast(formatMarketplaceError(err));
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
     }
   }
@@ -633,13 +783,13 @@ function App() {
     }
     setWriterDetail(w);
     setSelectedServiceId(w.services[0].id);
-    setInquiryQuantity(1);
+    setInquiryQuantity('1');
     setModal('book');
   }
 
   async function createBooking(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (!writerDetail || !uid) return;
+    if (!writerDetail || !uid || submitLockRef.current) return;
     const form = new FormData(e.currentTarget);
     const serviceId = String(form.get('serviceId') || selectedServiceId);
     const selectedService =
@@ -655,6 +805,7 @@ function App() {
     const requirementsText = String(form.get('requirementsText') || '').trim();
     const instructions = String(form.get('instructions') || '').trim();
 
+    submitLockRef.current = true;
     setLoading(true);
     try {
       if (supabaseEnabled && user) {
@@ -729,9 +880,29 @@ function App() {
         'Booking inquiry sent. It stays Negotiating until a price offer and current requirements are accepted by both parties.',
       );
     } catch (err) {
-      setToast((err as Error).message);
+      setToast(formatMarketplaceError(err));
     } finally {
+      submitLockRef.current = false;
       setLoading(false);
+    }
+  }
+
+  async function runChatAction(action: () => Promise<void>): Promise<boolean> {
+    if (chatBusyRef.current) return false;
+    chatBusyRef.current = true;
+    setChatBusy(true);
+    try {
+      await action();
+      return true;
+    } catch (err) {
+      setToast(formatMarketplaceError(err));
+      if (supabaseEnabled && user) {
+        void reloadBookings(user.id);
+      }
+      return false;
+    } finally {
+      chatBusyRef.current = false;
+      setChatBusy(false);
     }
   }
 
@@ -740,9 +911,9 @@ function App() {
     const formEl = e.currentTarget;
     const form = new FormData(formEl);
     const text = String(form.get('text') || '').trim();
-    if (!text || !uid) return;
+    if (!text || !uid || b.statusDb === 'cancelled') return;
 
-    try {
+    await runChatAction(async () => {
       if (supabaseEnabled && user) {
         await sendBookingTextMessage(b.id, user.id, text);
         formEl.reset();
@@ -772,24 +943,36 @@ function App() {
         );
         formEl.reset();
       }
-    } catch (err) {
-      setToast((err as Error).message);
-    }
+    });
   }
 
   async function handleSendAttachment(file: File, b: Booking) {
-    if (!uid) return;
-    try {
+    if (!uid || b.statusDb === 'cancelled') return;
+    await runChatAction(async () => {
       if (supabaseEnabled && user) {
         await uploadBookingAttachmentFile(b.id, user.id, file);
         await reloadBookings(user.id);
       } else if (devSandboxAllowed) {
         const nowIso = new Date().toISOString();
+        const devPath = `${b.id}/${uid}/${Date.now()}-${file.name}`;
         setBookings((prev) =>
           prev.map((x) =>
             x.id === b.id
               ? {
                   ...x,
+                  attachments: [
+                    ...x.attachments,
+                    {
+                      id: `att-${Date.now()}`,
+                      bookingId: b.id,
+                      uploaderId: uid,
+                      storagePath: devPath,
+                      fileName: file.name,
+                      mimeType: file.type,
+                      fileSizeBytes: file.size,
+                      createdAt: nowIso,
+                    },
+                  ],
                   messages: [
                     ...x.messages,
                     {
@@ -800,6 +983,7 @@ function App() {
                       time: 'Just now',
                       createdAt: nowIso,
                       type: 'text',
+                      attachmentPath: devPath,
                       attachmentName: file.name,
                     },
                   ],
@@ -809,9 +993,7 @@ function App() {
         );
       }
       setToast('Private file uploaded to this booking.');
-    } catch (err) {
-      setToast((err as Error).message);
-    }
+    });
   }
 
   async function handleDownloadAttachment(storagePath: string) {
@@ -819,18 +1001,18 @@ function App() {
       const signedUrl = await createBookingAttachmentSignedUrl(storagePath);
       window.open(signedUrl, '_blank', 'noopener,noreferrer');
     } catch (err) {
-      setToast((err as Error).message);
+      setToast(formatMarketplaceError(err));
     }
   }
 
-  async function handleProposePrice(amountRupees: number, b: Booking) {
-    if (!uid) return;
-    try {
+  async function handleProposePrice(amountRupees: number, b: Booking): Promise<boolean> {
+    if (!uid) return false;
+    return runChatAction(async () => {
       if (supabaseEnabled && user) {
         await createBookingOfferRpc(b.id, amountRupees);
         await reloadBookings(user.id);
       } else if (devSandboxAllowed) {
-        const paise = rupeesToPaise(Math.round(amountRupees));
+        const paise = rupeesToPaise(Number(amountRupees));
         const offerId = `dev-offer-${Date.now()}`;
         const nowIso = new Date().toISOString();
         setBookings((prev) =>
@@ -874,14 +1056,12 @@ function App() {
         );
       }
       setToast('Price proposal sent.');
-    } catch (err) {
-      setToast((err as Error).message);
-    }
+    });
   }
 
   async function handleAcceptOffer(b: Booking, offerId: string) {
     if (!uid) return;
-    try {
+    await runChatAction(async () => {
       if (supabaseEnabled && user) {
         const updatedRow = await acceptBookingOfferRpc(offerId);
         await reloadBookings(user.id);
@@ -925,14 +1105,12 @@ function App() {
         );
         setToast('Price proposal accepted.');
       }
-    } catch (err) {
-      setToast((err as Error).message);
-    }
+    });
   }
 
   async function handleAcceptScope(b: Booking) {
     if (!uid) return;
-    try {
+    await runChatAction(async () => {
       if (supabaseEnabled && user) {
         const updatedRow = await acceptBookingScopeRpc(b.id);
         await reloadBookings(user.id);
@@ -961,9 +1139,7 @@ function App() {
         );
         setToast(`Accepted requirements v${b.requirementsVersion}.`);
       }
-    } catch (err) {
-      setToast((err as Error).message);
-    }
+    });
   }
 
   async function handleUpdateRequirements(
@@ -971,9 +1147,9 @@ function App() {
     requirementsText: string,
     instructions: string,
     deadline: string,
-  ) {
-    if (!uid) return;
-    try {
+  ): Promise<boolean> {
+    if (!uid) return false;
+    return runChatAction(async () => {
       if (supabaseEnabled && user) {
         const updatedRow = await updateBookingRequirementsRpc({
           bookingId: b.id,
@@ -1014,14 +1190,12 @@ function App() {
         );
         setToast(`Requirements updated to v${b.requirementsVersion + 1}.`);
       }
-    } catch (err) {
-      setToast((err as Error).message);
-    }
+    });
   }
 
   async function handleTransitionStatus(b: Booking, nextStatus: BookingStatusLabel) {
     if (!uid) return;
-    try {
+    await runChatAction(async () => {
       if (supabaseEnabled && user) {
         await transitionBookingStatusRpc(b.id, nextStatus);
         await reloadBookings(user.id);
@@ -1035,9 +1209,7 @@ function App() {
         );
       }
       setToast(`Booking marked ${nextStatus.toLowerCase()}.`);
-    } catch (err) {
-      setToast((err as Error).message);
-    }
+    });
   }
 
   async function handleReviewSubmit(e: React.FormEvent<HTMLFormElement>, b: Booking) {
@@ -1048,7 +1220,7 @@ function App() {
     const body = String(form.get('review') || '').trim();
     if (!rating || !body) return;
 
-    try {
+    await runChatAction(async () => {
       if (supabaseEnabled && user) {
         await createBookingReviewRpc(b.id, rating, body);
         await reloadBookings(user.id);
@@ -1060,14 +1232,13 @@ function App() {
       }
       formEl.reset();
       setToast('Thank you for reviewing your writer.');
-    } catch (err) {
-      setToast((err as Error).message);
-    }
+    });
   }
 
   async function openWriter(w: Writer) {
     setWriterDetail(w);
     setGallery(0);
+    setGalleryOrigin('writer');
     setWriterReviews([]);
     setModal('writer');
     try {
@@ -1090,6 +1261,7 @@ function App() {
       uid,
       name: profile.name && profile.name !== 'Your name' ? profile.name : userDisplayName,
       photo: profile.photo || userAvatarUrl,
+      isPublished: hasWriterProfile ? profile.isPublished : true,
     });
     setModal('studio');
   }
@@ -1104,9 +1276,11 @@ function App() {
   const inquiryPreviewRupees = useMemo(() => {
     if (!selectedBookService) return null;
     try {
+      const parsedQty = Number(inquiryQuantity);
+      const safeQty = Number.isFinite(parsedQty) && parsedQty >= 1 ? Math.round(parsedQty) : 1;
       return computeListedTotal(
         selectedBookService.priceRupees,
-        Math.max(1, Math.round(inquiryQuantity || 1)),
+        safeQty,
         selectedBookService.pricingLabel,
       );
     } catch {
@@ -1123,6 +1297,19 @@ function App() {
   ] as const;
 
   const myBookings = bookings.filter((b) => b.customerUid === uid || b.writerUid === uid);
+  const unreadNotificationsCount = notifications.filter((n) => !n.readAt).length;
+  const existingOpenBookingForWriter = useMemo(
+    () =>
+      writerDetail && uid
+        ? myBookings.find(
+            (b) =>
+              b.customerUid === uid &&
+              b.writerUid === writerDetail.uid &&
+              !['completed', 'cancelled'].includes(b.statusDb),
+          ) ?? null
+        : null,
+    [myBookings, uid, writerDetail],
+  );
 
   return (
     <div className="app">
@@ -1134,13 +1321,19 @@ function App() {
       )}
 
       <header className="top">
-        <button className="mobile-menu" onClick={() => setMobileOpen(!mobileOpen)}>
+        <button
+          className="mobile-menu"
+          aria-label="Toggle navigation menu"
+          aria-expanded={mobileOpen}
+          onClick={() => setMobileOpen(!mobileOpen)}
+        >
           <Menu />
         </button>
         <button
           className="wordmark"
           onClick={() => {
             setTab('Discover');
+            setMobileOpen(false);
             window.scrollTo(0, 0);
           }}
         >
@@ -1169,19 +1362,47 @@ function App() {
         </nav>
         <div className="top-right">
           {user ? (
-            <button
-              className="avatar-button"
-              onClick={() => {
-                setAccountNameDraft(basicProfile.fullName || userDisplayName);
-                setAccountAvatarDraft(basicProfile.avatarUrl || userAvatarUrl);
-                setModal('account');
-              }}
-              title={userDisplayName}
-            >
-              {userAvatarUrl ? <img src={userAvatarUrl} alt={userDisplayName} /> : userDisplayName[0]}
-            </button>
+            <>
+              <button
+                className="notif-button"
+                aria-label="Notifications"
+                title="Notifications"
+                onClick={() => {
+                  setMobileOpen(false);
+                  setModal('notifications');
+                }}
+              >
+                <Bell size={15} />
+                {unreadNotificationsCount > 0 && (
+                  <span className="notif-badge">{unreadNotificationsCount}</span>
+                )}
+              </button>
+              <button
+                className="avatar-button"
+                aria-label="Account settings"
+                onClick={() => {
+                  setMobileOpen(false);
+                  setAccountNameDraft(basicProfile.fullName || userDisplayName);
+                  setAccountAvatarDraft(basicProfile.avatarUrl || userAvatarUrl);
+                  setModal('account');
+                }}
+                title={userDisplayName}
+              >
+                {userAvatarUrl ? (
+                  <img src={userAvatarUrl} alt={userDisplayName} />
+                ) : (
+                  userDisplayName[0]
+                )}
+              </button>
+            </>
           ) : (
-            <button className="signin" onClick={() => setModal('auth')}>
+            <button
+              className="signin"
+              onClick={() => {
+                setMobileOpen(false);
+                setModal('auth');
+              }}
+            >
               {devSandboxAllowed && devRole ? `Dev: ${devRole}` : 'Sign in'}
               <ArrowUpRight size={14} />
             </button>
@@ -1382,7 +1603,23 @@ function App() {
               </div>
 
               <div className="writer-grid">
-                {allWriters.length ? (
+                {directoryLoading && !writers.length ? (
+                  <div className="empty-writers" role="status">
+                    <div className="eyebrow">OPENING THE DIRECTORY</div>
+                    <h3>Loading published writer portfolios…</h3>
+                    <p>Fetching genuine handwriting portfolios and active transcription services.</p>
+                  </div>
+                ) : directoryError && !writers.length ? (
+                  <div className="empty-writers" role="alert">
+                    <AlertCircle size={26} />
+                    <div className="eyebrow">COULD NOT REACH THE DIRECTORY</div>
+                    <h3>Writer portfolios couldn’t be loaded right now.</h3>
+                    <p>{directoryError}</p>
+                    <button className="blue-button" onClick={() => void loadPublicData()}>
+                      Try again <ArrowRight size={15} />
+                    </button>
+                  </div>
+                ) : allWriters.length ? (
                   allWriters.map((w, i) => (
                     <WriterCard
                       key={w.uid}
@@ -1565,6 +1802,7 @@ function App() {
                         onClick={() => {
                           setWriterDetail(profile);
                           setGallery(i);
+                          setGalleryOrigin('studio');
                           setModal('gallery');
                         }}
                       />
@@ -1712,7 +1950,13 @@ function App() {
             </span>
           </div>
           {uid ? (
-            myBookings.length ? (
+            workspaceLoading && !myBookings.length ? (
+              <div className="empty-writers compact" role="status">
+                <CalendarDays />
+                <h3>Loading your bookings…</h3>
+                <p>Syncing your active requests and transcription conversations.</p>
+              </div>
+            ) : myBookings.length ? (
               myBookings.map((b) => (
                 <BookingRow
                   key={b.id}
@@ -1803,6 +2047,7 @@ function App() {
               <Chat
                 booking={activeBooking}
                 uid={uid}
+                busy={chatBusy}
                 sendMessage={handleSendMessage}
                 proposePrice={handleProposePrice}
                 acceptOffer={handleAcceptOffer}
@@ -1837,13 +2082,21 @@ function App() {
             </div>
           ))}
           {!activeBooking && !myBookings.length && (
-            <div className="empty-writers compact">
+            <div className="empty-writers compact" role={workspaceLoading ? 'status' : undefined}>
               <MessageCircle />
-              <h3>Your conversations start here.</h3>
-              <p>Choose a writer from the directory to open a private booking inquiry.</p>
-              <button className="blue-button" onClick={() => setTab('Discover')}>
-                Find a writer
-              </button>
+              <h3>
+                {workspaceLoading ? 'Loading your conversations…' : 'Your conversations start here.'}
+              </h3>
+              <p>
+                {workspaceLoading
+                  ? 'Fetching private messages, offers and shared files.'
+                  : 'Choose a writer from the directory to open a private booking inquiry.'}
+              </p>
+              {!workspaceLoading && (
+                <button className="blue-button" onClick={() => setTab('Discover')}>
+                  Find a writer
+                </button>
+              )}
             </div>
           )}
         </main>
@@ -2020,6 +2273,7 @@ function App() {
                   type="number"
                   min="1"
                   max="1000000"
+                  step="1"
                   value={profileDraft.price || ''}
                   onChange={(e) =>
                     setProfileDraft({ ...profileDraft, price: Number(e.target.value) })
@@ -2121,16 +2375,18 @@ function App() {
           <div className="profile-modal">
             <div className="profile-topline">
               <span className="eyebrow">WRITER PORTFOLIO</span>
-              <button
-                className="save-button"
-                onClick={() => handleToggleFavorite(writerDetail.uid)}
-              >
-                <Heart
-                  size={16}
-                  fill={favs.includes(writerDetail.uid) ? 'currentColor' : 'none'}
-                />
-                {favs.includes(writerDetail.uid) ? 'Saved' : 'Save writer'}
-              </button>
+              {writerDetail.uid !== uid && (
+                <button
+                  className="save-button"
+                  onClick={() => handleToggleFavorite(writerDetail.uid)}
+                >
+                  <Heart
+                    size={16}
+                    fill={favs.includes(writerDetail.uid) ? 'currentColor' : 'none'}
+                  />
+                  {favs.includes(writerDetail.uid) ? 'Saved' : 'Save writer'}
+                </button>
+              )}
             </div>
             <div className="profile-modal-layout">
               <section>
@@ -2138,14 +2394,24 @@ function App() {
                   {writerDetail.samples?.length ? (
                     <>
                       <img
-                        src={writerDetail.samples[gallery]?.url}
-                        alt={`Handwriting sample ${gallery + 1} by ${writerDetail.name}`}
-                        onClick={() => setModal('gallery')}
+                        src={
+                          writerDetail.samples[
+                            Math.min(gallery, writerDetail.samples.length - 1)
+                          ]?.url
+                        }
+                        alt={`Handwriting sample ${
+                          Math.min(gallery, writerDetail.samples.length - 1) + 1
+                        } by ${writerDetail.name}`}
+                        onClick={() => {
+                          setGalleryOrigin('writer');
+                          setModal('gallery');
+                        }}
                       />
                       {writerDetail.samples.length > 1 && (
                         <>
                           <button
                             className="gallery-prev"
+                            aria-label="Previous handwriting sample"
                             onClick={() =>
                               setGallery(
                                 (gallery + writerDetail.samples.length - 1) %
@@ -2157,12 +2423,14 @@ function App() {
                           </button>
                           <button
                             className="gallery-next"
+                            aria-label="Next handwriting sample"
                             onClick={() => setGallery((gallery + 1) % writerDetail.samples.length)}
                           >
                             <ChevronRight />
                           </button>
                           <span className="gallery-position">
-                            {gallery + 1} / {writerDetail.samples.length}
+                            {Math.min(gallery, writerDetail.samples.length - 1) + 1} /{' '}
+                            {writerDetail.samples.length}
                           </span>
                         </>
                       )}
@@ -2258,13 +2526,19 @@ function App() {
                   </b>
                   <em>Final price and scope must both be agreed privately before confirmation.</em>
                 </div>
-                <button
-                  className="blue-button full"
-                  disabled={!writerDetail.available || !writerDetail.services.length}
-                  onClick={() => beginBooking(writerDetail)}
-                >
-                  Book / start a conversation <MessageCircle size={16} />
-                </button>
+                {writerDetail.uid === uid ? (
+                  <button className="outline-button full" onClick={openStudioModal}>
+                    Edit your writer studio <PenLine size={15} />
+                  </button>
+                ) : (
+                  <button
+                    className="blue-button full"
+                    disabled={!writerDetail.available || !writerDetail.services.length}
+                    onClick={() => beginBooking(writerDetail)}
+                  >
+                    Book / start a conversation <MessageCircle size={16} />
+                  </button>
+                )}
                 <small className="fine-print">
                   Physical transcription of customer-supplied material only. Booking stays
                   Negotiating until both parties accept price and current requirements.
@@ -2303,6 +2577,26 @@ function App() {
             </b>
             . Kept separate from any negotiated price.
           </p>
+          {existingOpenBookingForWriter && (
+            <div className="setup-warning">
+              <MessageCircle size={17} />
+              <span>
+                You already have an active <b>{existingOpenBookingForWriter.status}</b> booking with{' '}
+                {writerDetail.name} ({existingOpenBookingForWriter.subject || existingOpenBookingForWriter.category}).{' '}
+                <button
+                  type="button"
+                  className="inline-link"
+                  onClick={() => {
+                    setActiveBookingId(existingOpenBookingForWriter.id);
+                    setModal('');
+                    setTab('Messages');
+                  }}
+                >
+                  Open existing conversation <ArrowRight size={12} />
+                </button>
+              </span>
+            </div>
+          )}
           <form className="editor-form" onSubmit={createBooking}>
             <label>
               Transcription service
@@ -2336,8 +2630,9 @@ function App() {
                   type="number"
                   min="1"
                   max="10000"
+                  step="1"
                   value={inquiryQuantity}
-                  onChange={(e) => setInquiryQuantity(Number(e.target.value) || 1)}
+                  onChange={(e) => setInquiryQuantity(e.target.value)}
                   required
                 />
               </label>
@@ -2346,7 +2641,7 @@ function App() {
                 <input
                   name="deadline"
                   type="date"
-                  min={new Date().toISOString().slice(0, 10)}
+                  min={formatLocalDateInputValue()}
                   required
                 />
               </label>
@@ -2385,14 +2680,29 @@ function App() {
       )}
 
       {modal === 'gallery' && writerDetail && (
-        <div className="lightbox" onClick={() => setModal('writer')}>
-          <button className="lightbox-close" onClick={() => setModal('writer')}>
+        <div
+          className="lightbox"
+          onClick={() => setModal(galleryOrigin === 'studio' ? '' : 'writer')}
+        >
+          <button
+            className="lightbox-close"
+            aria-label="Close handwriting preview"
+            onClick={(e) => {
+              e.stopPropagation();
+              setModal(galleryOrigin === 'studio' ? '' : 'writer');
+            }}
+          >
             <X />
           </button>
           {writerDetail.samples?.length > 0 && (
             <img
-              src={writerDetail.samples[gallery]?.url}
-              alt={writerDetail.samples[gallery]?.caption || 'Handwriting sample'}
+              src={
+                writerDetail.samples[Math.min(gallery, writerDetail.samples.length - 1)]?.url
+              }
+              alt={
+                writerDetail.samples[Math.min(gallery, writerDetail.samples.length - 1)]?.caption ||
+                'Handwriting sample'
+              }
               onClick={(e) => e.stopPropagation()}
             />
           )}
@@ -2400,6 +2710,7 @@ function App() {
             <>
               <button
                 className="lightbox-prev"
+                aria-label="Previous sample"
                 onClick={(e) => {
                   e.stopPropagation();
                   setGallery(
@@ -2411,6 +2722,7 @@ function App() {
               </button>
               <button
                 className="lightbox-next"
+                aria-label="Next sample"
                 onClick={(e) => {
                   e.stopPropagation();
                   setGallery((gallery + 1) % writerDetail.samples.length);
@@ -2421,6 +2733,73 @@ function App() {
             </>
           )}
         </div>
+      )}
+
+      {modal === 'notifications' && user && (
+        <Modal close={() => setModal('')}>
+          <div className="eyebrow">ACTIVITY &amp; ALERTS</div>
+          <h2>Notifications</h2>
+          <p>Updates on your transcription inquiries, offers and account activity.</p>
+          {notifications.length > 0 ? (
+            <>
+              {unreadNotificationsCount > 0 && (
+                <div className="notif-toolbar">
+                  <span>{unreadNotificationsCount} unread</span>
+                  <button
+                    type="button"
+                    className="inline-link"
+                    onClick={() => void handleMarkAllNotificationsRead()}
+                  >
+                    Mark all read <Check size={13} />
+                  </button>
+                </div>
+              )}
+              <div className="notif-list">
+                {notifications.map((n) => (
+                  <div
+                    key={n.id}
+                    className={`notif-item ${n.readAt ? 'read' : 'unread'}`}
+                  >
+                    <div>
+                      <b>{n.title}</b>
+                      {n.body && <p>{n.body}</p>}
+                      <small>{n.timeLabel}</small>
+                    </div>
+                    <div className="notif-item-actions">
+                      {n.bookingId && bookings.some((b) => b.id === n.bookingId) && (
+                        <button
+                          type="button"
+                          className="inline-link"
+                          onClick={() => {
+                            void handleMarkNotificationRead(n);
+                            setActiveBookingId(n.bookingId!);
+                            setModal('');
+                            setTab('Messages');
+                          }}
+                        >
+                          Open <ArrowRight size={12} />
+                        </button>
+                      )}
+                      {!n.readAt && (
+                        <button
+                          type="button"
+                          className="text-button"
+                          onClick={() => void handleMarkNotificationRead(n)}
+                        >
+                          Mark read
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="empty-inline">
+              You’re all caught up. Updates to your bookings and studio will appear here.
+            </div>
+          )}
+        </Modal>
       )}
 
       {modal === 'account' && user && (
@@ -2592,6 +2971,7 @@ function BookingRow({ b, onClick }: { b: Booking; onClick: () => void }) {
 function Chat({
   booking: b,
   uid,
+  busy,
   sendMessage,
   proposePrice,
   acceptOffer,
@@ -2604,8 +2984,9 @@ function Chat({
 }: {
   booking: Booking;
   uid: string;
+  busy: boolean;
   sendMessage: (e: React.FormEvent<HTMLFormElement>, b: Booking) => void;
-  proposePrice: (amountRupees: number, b: Booking) => Promise<void>;
+  proposePrice: (amountRupees: number, b: Booking) => Promise<boolean>;
   acceptOffer: (b: Booking, offerId: string) => Promise<void>;
   acceptScope: (b: Booking) => Promise<void>;
   updateRequirements: (
@@ -2613,7 +2994,7 @@ function Chat({
     requirementsText: string,
     instructions: string,
     deadline: string,
-  ) => Promise<void>;
+  ) => Promise<boolean>;
   transitionStatus: (b: Booking, nextStatus: BookingStatusLabel) => Promise<void>;
   reviewSubmit: (e: React.FormEvent<HTMLFormElement>, b: Booking) => void;
   sendAttachment: (file: File, b: Booking) => void;
@@ -2742,6 +3123,7 @@ function Chat({
               <button
                 type="button"
                 className="blue-button small-btn"
+                disabled={busy}
                 onClick={() => void acceptScope(b)}
               >
                 <Check size={13} /> Accept requirements (v{b.requirementsVersion})
@@ -2752,6 +3134,7 @@ function Chat({
                 <button
                   type="button"
                   className="outline-button small-btn"
+                  disabled={busy}
                   onClick={() => void acceptOffer(b, activePendingOffer.id)}
                 >
                   <IndianRupee size={13} /> Accept offer ₹{activePendingOffer.amountRupees}
@@ -2760,6 +3143,7 @@ function Chat({
             <button
               type="button"
               className="paper-button small-btn"
+              disabled={busy}
               onClick={() => setEditingScope(!editingScope)}
             >
               <Edit3 size={13} /> {editingScope ? 'Cancel scope edit' : 'Update requirements'}
@@ -2772,9 +3156,9 @@ function Chat({
             className="scope-edit-form"
             onSubmit={(e) => {
               e.preventDefault();
-              void updateRequirements(b, reqDraft, instDraft, deadlineDraft).then(() =>
-                setEditingScope(false),
-              );
+              void updateRequirements(b, reqDraft, instDraft, deadlineDraft).then((ok) => {
+                if (ok) setEditingScope(false);
+              });
             }}
           >
             <label>
@@ -2800,6 +3184,11 @@ function Chat({
                 Deadline
                 <input
                   type="date"
+                  min={
+                    b.deadline && b.deadline < formatLocalDateInputValue()
+                      ? b.deadline
+                      : formatLocalDateInputValue()
+                  }
                   value={deadlineDraft}
                   onChange={(e) => setDeadlineDraft(e.target.value)}
                 />
@@ -2810,7 +3199,7 @@ function Chat({
               previously agreed price, and supersedes pending offers.
             </small>
             <div className="scope-actions">
-              <button className="blue-button small-btn">
+              <button className="blue-button small-btn" disabled={busy}>
                 Save requirements v{b.requirementsVersion + 1} <ArrowRight size={13} />
               </button>
             </div>
@@ -2871,7 +3260,11 @@ function Chat({
                     {linkedOffer ? ` · Scope v${linkedOffer.requirementsVersion}` : ''}
                   </span>
                   {canViewerAcceptThisOffer && linkedOffer && (
-                    <button type="button" onClick={() => void acceptOffer(b, linkedOffer.id)}>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void acceptOffer(b, linkedOffer.id)}
+                    >
                       Accept this price <Check size={13} />
                     </button>
                   )}
@@ -2905,48 +3298,75 @@ function Chat({
 
       <div className="chat-commands">
         {b.statusDb === 'negotiating' && (
-          <button type="button" onClick={() => setShowOfferForm(!showOfferForm)}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => setShowOfferForm(!showOfferForm)}
+          >
             <IndianRupee size={14} /> {showOfferForm ? 'Cancel price proposal' : 'Propose a price'}
           </button>
         )}
-        <label>
-          <Paperclip size={14} /> Attach source file
-          <input
-            type="file"
-            accept="image/jpeg,image/png,image/webp,application/pdf,.docx,.pptx,.txt"
-            onChange={(e) => {
-              const file = e.currentTarget.files?.[0];
-              if (file) {
-                sendAttachment(file, b);
-                e.currentTarget.value = '';
-              }
-            }}
-          />
-        </label>
+        {b.statusDb !== 'cancelled' && (
+          <label className={busy ? 'disabled-control' : ''}>
+            <Paperclip size={14} /> Attach source file
+            <input
+              type="file"
+              disabled={busy}
+              accept="image/jpeg,image/png,image/webp,application/pdf,.docx,.pptx,.txt"
+              onChange={(e) => {
+                const file = e.currentTarget.files?.[0];
+                if (file) {
+                  sendAttachment(file, b);
+                  e.currentTarget.value = '';
+                }
+              }}
+            />
+          </label>
+        )}
 
         {allowedTransitions.includes('In progress') && (
-          <button type="button" onClick={() => void transitionStatus(b, 'In progress')}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void transitionStatus(b, 'In progress')}
+          >
             {b.statusDb === 'revision_requested' ? 'Resume revision' : 'Start work'}{' '}
             <ArrowRight size={13} />
           </button>
         )}
         {allowedTransitions.includes('Submitted') && (
-          <button type="button" onClick={() => void transitionStatus(b, 'Submitted')}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void transitionStatus(b, 'Submitted')}
+          >
             Mark submitted <Check size={13} />
           </button>
         )}
         {allowedTransitions.includes('Completed') && (
-          <button type="button" onClick={() => void transitionStatus(b, 'Completed')}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void transitionStatus(b, 'Completed')}
+          >
             Mark completed <Check size={13} />
           </button>
         )}
         {allowedTransitions.includes('Revision requested') && (
-          <button type="button" onClick={() => void transitionStatus(b, 'Revision requested')}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void transitionStatus(b, 'Revision requested')}
+          >
             Request revision
           </button>
         )}
         {allowedTransitions.includes('Cancelled') && (
-          <button type="button" onClick={() => void transitionStatus(b, 'Cancelled')}>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void transitionStatus(b, 'Cancelled')}
+          >
             Cancel booking
           </button>
         )}
@@ -2960,8 +3380,9 @@ function Chat({
             const fd = new FormData(e.currentTarget);
             const amount = Number(fd.get('amount'));
             if (amount >= 1) {
-              void proposePrice(amount, b);
-              setShowOfferForm(false);
+              void proposePrice(amount, b).then((ok) => {
+                if (ok) setShowOfferForm(false);
+              });
             }
           }}
         >
@@ -2972,50 +3393,63 @@ function Chat({
             required
             min="1"
             max="1000000"
+            step="1"
             defaultValue={b.agreedPriceRupees ?? b.listedPriceRupees}
           />
-          <button className="blue-button">
+          <button className="blue-button" disabled={busy}>
             Send proposal <ArrowRight size={14} />
           </button>
         </form>
       )}
 
       <form className="chat-compose" onSubmit={(e) => sendMessage(e, b)}>
-        <input name="text" maxLength={4000} placeholder="Talk through the transcription details..." />
-        <button aria-label="Send message">
+        <input
+          name="text"
+          maxLength={4000}
+          disabled={b.statusDb === 'cancelled' || busy}
+          placeholder={
+            b.statusDb === 'cancelled'
+              ? 'This booking has been cancelled.'
+              : 'Talk through the transcription details...'
+          }
+        />
+        <button aria-label="Send message" disabled={b.statusDb === 'cancelled' || busy}>
           <Send size={16} />
         </button>
       </form>
 
-      {b.statusDb === 'completed' && isCustomer && (
-        b.existingReview ? (
-          <div className="review-form">
-            <b>Your submitted review</b>
-            <p style={{ margin: 0, fontSize: '10px', color: '#53645e' }}>
-              ★ {b.existingReview.rating} / 5 — {b.existingReview.body}
-            </p>
+      {b.statusDb === 'completed' && b.existingReview && (
+        <div className="review-form">
+          <b>{isCustomer ? 'Your submitted review' : 'Customer review'}</b>
+          <p style={{ margin: 0, fontSize: '10px', color: '#53645e' }}>
+            ★ {b.existingReview.rating} / 5 — {b.existingReview.body}
+          </p>
+        </div>
+      )}
+
+      {b.statusDb === 'completed' && isCustomer && !b.existingReview && (
+        <form className="review-form" onSubmit={(e) => reviewSubmit(e, b)}>
+          <b>Leave a note for this writer</b>
+          <div>
+            <select name="rating" defaultValue="5" disabled={busy}>
+              <option value="5">★★★★★ · Loved working together</option>
+              <option value="4">★★★★ · Great experience</option>
+              <option value="3">★★★ · Good experience</option>
+              <option value="2">★★ · Could be better</option>
+              <option value="1">★ · Not a good fit</option>
+            </select>
+            <input
+              name="review"
+              required
+              maxLength={1000}
+              disabled={busy}
+              placeholder="Share a helpful, honest review"
+            />
+            <button className="blue-button" disabled={busy}>
+              Post review
+            </button>
           </div>
-        ) : (
-          <form className="review-form" onSubmit={(e) => reviewSubmit(e, b)}>
-            <b>Leave a note for this writer</b>
-            <div>
-              <select name="rating" defaultValue="5">
-                <option value="5">★★★★★ · Loved working together</option>
-                <option value="4">★★★★ · Great experience</option>
-                <option value="3">★★★ · Good experience</option>
-                <option value="2">★★ · Could be better</option>
-                <option value="1">★ · Not a good fit</option>
-              </select>
-              <input
-                name="review"
-                required
-                maxLength={1000}
-                placeholder="Share a helpful, honest review"
-              />
-              <button className="blue-button">Post review</button>
-            </div>
-          </form>
-        )
+        </form>
       )}
     </section>
   );
@@ -3030,13 +3464,21 @@ function Modal({
   close: () => void;
   wide?: boolean;
 }) {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') close();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [close]);
+
   return (
-    <div className="modal-backdrop" onClick={close}>
+    <div className="modal-backdrop" role="dialog" aria-modal="true" onClick={close}>
       <section
         className={`modal-card ${wide ? 'wide' : ''}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <button className="modal-x" onClick={close}>
+        <button className="modal-x" aria-label="Close modal" onClick={close}>
           <X size={18} />
         </button>
         {children}

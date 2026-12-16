@@ -11,6 +11,10 @@ export default defineConfig(({ mode }) => {
       host: '0.0.0.0',
       allowedHosts: true,
     },
+    preview: {
+      host: '0.0.0.0',
+      allowedHosts: true,
+    },
     build: {
       rollupOptions: {
         output: {
