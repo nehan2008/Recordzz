@@ -1,0 +1,18 @@
+rules_version = '2';
+service firebase.storage {
+ match /b/{bucket}/o {
+  function signed(){return request.auth != null;}
+  function inBooking(bookingId){return signed() && firestore.exists(/databases/(default)/documents/bookings/$(bookingId)) && request.auth.uid in firestore.get(/databases/(default)/documents/bookings/$(bookingId)).data.participants;}
+  match /writers/{uid}/samples/{fileName} {
+   allow read: if true; // these are explicitly published portfolio photographs
+   allow create, update: if signed() && request.auth.uid == uid && request.resource.size < 10 * 1024 * 1024 && request.resource.contentType.matches('image/(jpeg|png|webp)');
+   allow delete: if signed() && request.auth.uid == uid;
+  }
+  match /bookings/{bookingId}/{fileName=**} {
+   allow read: if inBooking(bookingId);
+   allow create: if inBooking(bookingId) && request.resource.size < 15 * 1024 * 1024 && request.resource.contentType.matches('image/(jpeg|png|webp)|application/pdf|text/plain|application/vnd.openxmlformats-officedocument.wordprocessingml.document|application/vnd.openxmlformats-officedocument.presentationml.presentation');
+   allow update, delete: if false;
+  }
+  match /{allPaths=**} { allow read, write: if false; }
+ }
+}

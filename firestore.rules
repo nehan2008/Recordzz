@@ -1,0 +1,28 @@
+rules_version = '2';
+service cloud.firestore {
+ match /databases/{database}/documents {
+  function signed(){return request.auth != null;}
+  function admin(){return signed() && request.auth.token.admin == true;}
+  function writerMember(bookingId){return signed() && exists(/databases/$(database)/documents/bookings/$(bookingId)) && request.auth.uid in get(/databases/$(database)/documents/bookings/$(bookingId)).data.participants;}
+  match /writers/{uid} {
+   allow read: if true; // public listing fields only; do not place private user data here
+   allow create: if signed() && request.auth.uid == uid && request.resource.data.uid == uid && request.resource.data.keys().hasOnly(['uid','name','photo','college','department','bio','categories','subjects','samples','price','pricing','turnaround','available','location','rating','reviews','completed','createdAt','updatedAt']);
+   allow update: if (signed() && request.auth.uid == uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name','photo','college','department','bio','categories','subjects','samples','price','pricing','turnaround','available','location','updatedAt'])) || admin();
+   allow delete: if admin();
+  }
+  match /bookings/{bookingId} {
+   allow read: if signed() && request.auth.uid in resource.data.participants;
+   allow create: if signed() && request.resource.data.customerUid == request.auth.uid && request.resource.data.writerUid != request.auth.uid && request.resource.data.participants.size() == 2 && request.auth.uid in request.resource.data.participants && request.resource.data.writerUid in request.resource.data.participants && request.resource.data.status == 'Negotiating' && request.resource.data.keys().hasOnly(['customerUid','writerUid','writerName','customerName','category','subject','quantity','deadline','instructions','price','askingPrice','status','messages','participants','createdAt','currentProposal']);
+   allow update, delete: if admin(); // price, agreement and status changes are Cloud Functions only
+   match /messages/{messageId} {
+    allow read: if writerMember(bookingId);
+    allow create: if writerMember(bookingId) && request.resource.data.by == request.auth.uid && request.resource.data.type in ['text','attachment'] && request.resource.data.keys().hasOnly(['by','senderName','text','time','type','createdAt','attachmentPath','attachmentName']) && request.resource.data.text is string && request.resource.data.text.size() <= 4000 && (request.resource.data.type == 'text' || (request.resource.data.attachmentPath is string && request.resource.data.attachmentPath.matches('^bookings/' + bookingId + '/.*$')));
+    allow update, delete: if false;
+   }
+  }
+  match /reviews/{reviewId} { allow read: if true; allow write: if false; }
+  match /reports/{reportId} { allow create: if signed() && request.resource.data.reporterUid == request.auth.uid && request.resource.data.keys().hasOnly(['reporterUid','targetUid','bookingId','reason','details','createdAt']); allow read, update, delete: if admin(); }
+  match /transactions/{transactionId} { allow read: if admin() || (signed() && request.auth.uid in resource.data.participants); allow write: if false; }
+  match /{document=**} { allow read, write: if false; }
+ }
+}
