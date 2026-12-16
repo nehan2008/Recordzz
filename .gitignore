@@ -4,4 +4,6 @@ dist/
 .env.*
 !.env.example
 .supabase/
+supabase/.branches/
+supabase/.temp/
 *.tsbuildinfo

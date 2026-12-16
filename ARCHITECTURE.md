@@ -37,6 +37,6 @@ Firebase SDKs, Firestore/Storage rules, and Cloud Functions have been completely
 ## Pre-Launch Operational Checklist
 
 1. Enable **Google OAuth** in Supabase Dashboard (**Authentication → Providers → Google**) and configure **Site URL** + **Redirect URLs** under **Authentication → URL Configuration**.
-2. Reconstruct and check in baseline SQL migrations for Phases 1–3 before running `supabase db push` against any new environment.
+2. Align production migration history on `fjgxbmdldrhiktqrmsuh` with the checked-in `20261216134910_consolidated_baseline.sql` using the metadata-only `supabase migration repair` steps documented in `supabase/README.md`.
 3. Implement staffed moderation UI for `reports` / `admin_audit_log` before public launch.
 4. Keep payments disabled until marketplace payment provider approval, escrow/refund handling, and payout reconciliation are implemented (platform commission is 10%, not GST).
